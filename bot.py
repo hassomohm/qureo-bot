@@ -124,6 +124,9 @@ def load_scores():
         done = data.get("done", {})
     except Exception:
         scores, prefs, done = {}, {}, {}
+    remote = db_load()
+    if remote is not None:
+        done = remote
 
 def save_scores():
     try:
@@ -179,6 +182,68 @@ def topics_menu(sub):
             for k, t in SUBJECTS[sub]["topics"].items()]
     rows.append([{"text": "رجوع", "callback_data": "s"}])
     return {"inline_keyboard": rows}
+
+# ===== التخزين الدائم (قاعدة بيانات) =====
+DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
+STORE = "file"
+
+
+def db_conn():
+    import psycopg2
+    return psycopg2.connect(DATABASE_URL, connect_timeout=10)
+
+
+def db_init():
+    global STORE
+    if not DATABASE_URL:
+        print("store: local file (no DATABASE_URL)", flush=True)
+        return
+    try:
+        with db_conn() as c:
+            with c.cursor() as cur:
+                cur.execute("CREATE TABLE IF NOT EXISTS progress ("
+                            "user_id TEXT NOT NULL, item TEXT NOT NULL, "
+                            "done_at TIMESTAMPTZ NOT NULL DEFAULT now(), "
+                            "PRIMARY KEY (user_id, item))")
+            c.commit()
+        STORE = "database"
+        print("store: database ready", flush=True)
+    except Exception as e:
+        print("store: init error", type(e).__name__, e, flush=True)
+
+
+def db_load():
+    if not DATABASE_URL:
+        return None
+    try:
+        with db_conn() as c:
+            with c.cursor() as cur:
+                cur.execute("SELECT user_id, item FROM progress")
+                out = {}
+                for uid, item in cur.fetchall():
+                    out.setdefault(uid, {})[item] = 1
+        return out
+    except Exception as e:
+        print("store: load error", type(e).__name__, e, flush=True)
+        return None
+
+
+def db_set(uid, item, on):
+    if not DATABASE_URL:
+        return
+    try:
+        with db_conn() as c:
+            with c.cursor() as cur:
+                if on:
+                    cur.execute("INSERT INTO progress (user_id, item) VALUES (%s, %s) "
+                                "ON CONFLICT DO NOTHING", (uid, item))
+                else:
+                    cur.execute("DELETE FROM progress WHERE user_id = %s AND item = %s",
+                                (uid, item))
+            c.commit()
+    except Exception as e:
+        print("store: write error", type(e).__name__, e, flush=True)
+
 
 # ===== المنهج الحقيقي والتقدم =====
 FIN_UNITS = [
@@ -271,30 +336,49 @@ def _is_done(uid, key):
     return bool(done.get(uid, {}).get(key))
 
 
+def _first_unfinished(uid, keys):
+    for k in keys:
+        if not _is_done(uid, k):
+            return k
+    return None
+
+
 def _toggle(uid, key):
     with lock:
         d = done.setdefault(uid, {})
         if d.get(key):
             d.pop(key, None)
+            on = False
         else:
             d[key] = 1
+            on = True
         save_scores()
-    return _is_done(uid, key)
+    db_set(uid, key, on)
+    return on
 
 
 def progress(uid):
     fi, ji, pi = _items_fin(), _items_js(), _items_py()
-    a, b, c = _cnt(uid, fi), _cnt(uid, ji), _cnt(uid, pi)
-    t, tt = a + b + c, len(fi) + len(ji) + len(pi)
-    return ("تقدمك في المنهج\n\n"
-            "الثقافة المالية: %d من %d (%d%%)\n"
-            "البرمجة JavaScript: %d من %d (%d%%)\n"
-            "البرمجة Python: %d من %d (%d%%)\n\n"
-            "الإجمالي: %d من %d (%d%%)"
-            % (a, len(fi), _pct(a, len(fi)),
-               b, len(ji), _pct(b, len(ji)),
-               c, len(pi), _pct(c, len(pi)),
-               t, tt, _pct(t, tt)))
+    groups = [("الثقافة المالية", fi), ("البرمجة JavaScript", ji), ("البرمجة Python", pi)]
+    lines = ["تقدمك في المنهج", ""]
+    left = []
+    for name, keys in groups:
+        n, t = _cnt(uid, keys), len(keys)
+        if n >= t:
+            lines.append("%s: خلصتها كلها ✅ (%d من %d)" % (name, n, t))
+        else:
+            lines.append("%s: %d من %d (%d%%)" % (name, n, t, _pct(n, t)))
+            left.append(name)
+    a = sum(_cnt(uid, k) for _, k in groups)
+    tt = sum(len(k) for _, k in groups)
+    lines += ["", "الإجمالي: %d من %d (%d%%)" % (a, tt, _pct(a, tt)), ""]
+    if not left:
+        lines.append("خلصت المنهج كله 🎉 مبروك!")
+    elif len(left) == 1:
+        lines.append("فاضل لك مادة واحدة: %s" % left[0])
+    else:
+        lines.append("اللي فاضل: " + " و ".join(left))
+    return "\n".join(lines)
 
 
 def prog_menu():
@@ -316,8 +400,8 @@ def fin_units_screen(uid):
         rows.append([{"text": "الوحدة %s · %d/%d · %s" % (num, _cnt(uid, keys), len(keys), name),
                       "callback_data": "cu:fin:%s" % num}])
     rows.append([{"text": "رجوع", "callback_data": "p"}])
-    head = ("الثقافة المالية\n%d من %d (%d%%)\n\nاختار الوحدة:"
-            % (_cnt(uid, fi), len(fi), _pct(_cnt(uid, fi), len(fi))))
+    n, t = _cnt(uid, fi), len(fi)
+    head = "الثقافة المالية\n%d من %d (%d%%)\n\nاختار الوحدة:" % (n, t, _pct(n, t))
     return head, {"inline_keyboard": rows}
 
 
@@ -329,31 +413,46 @@ def fin_unit_screen(uid, num):
     if not unit:
         return progress(uid), prog_menu()
     num, name, lessons, sim = unit
-    rows, keys, topics_lines = [], [], []
+    rows, keys, labels, topics_lines = [], [], {}, []
     for lid, lname, topics in lessons:
         key = "fin:" + lid
         keys.append(key)
+        labels[key] = lname
         rows.append([{"text": ("✅ " if _is_done(uid, key) else "⬜ ") + lname,
                       "callback_data": "dt:fin:%s:%s" % (lid, num)}])
         topics_lines.append("• %s: %s" % (lname, topics))
     tkey = "fin:u%stest" % num
     keys.append(tkey)
+    labels[tkey] = "اختبار الوحدة"
     rows.append([{"text": ("✅ " if _is_done(uid, tkey) else "⬜ ") + "اختبار الوحدة",
                   "callback_data": "dt:fin:u%stest:%s" % (num, num)}])
     if sim:
         skey = "fin:" + sim[0]
         keys.append(skey)
+        labels[skey] = sim[1]
         rows.append([{"text": ("✅ " if _is_done(uid, skey) else "⬜ ") + sim[1],
                       "callback_data": "dt:fin:%s:%s" % (sim[0], num)}])
     rows.append([{"text": "رجوع للوحدات", "callback_data": "cv:fin"}])
-    head = ("الوحدة %s — %s\n%d من %d (%d%%)\n\n%s\n\nدوس على أي بند عشان تعلمه خلص أو ترجعه"
-            % (num, name, _cnt(uid, keys), len(keys), _pct(_cnt(uid, keys), len(keys)),
-               "\n".join(topics_lines)))
+
+    nxt = _first_unfinished(uid, keys)
+    if nxt:
+        where = "▶ التالي: %s" % labels[nxt]
+    else:
+        nums = [u[0] for u in FIN_UNITS]
+        i = nums.index(num)
+        if i + 1 < len(FIN_UNITS):
+            where = "✅ الوحدة خلصت — التالي: الوحدة %s %s" % (FIN_UNITS[i + 1][0], FIN_UNITS[i + 1][1])
+        else:
+            where = "✅ الوحدة خلصت، وهي آخر وحدة"
+    n, t = _cnt(uid, keys), len(keys)
+    head = ("الوحدة %s — %s\n%d من %d (%d%%)\n%s\n\n%s\n\nدوس على أي بند عشان تعلمه خلص أو ترجعه"
+            % (num, name, n, t, _pct(n, t), where, "\n".join(topics_lines)))
     return head, {"inline_keyboard": rows}
 
 
 def chapters_screen(uid, which, page):
     names = JS_CHAPTERS if which == "js" else PY_CHAPTERS
+    label = "JavaScript" if which == "js" else "Python"
     keys = ["%s:%d" % (which, i) for i in range(len(names))]
     total = len(keys)
     donen = _cnt(uid, keys)
@@ -371,9 +470,15 @@ def chapters_screen(uid, which, page):
     if nav:
         rows.append(nav)
     rows.append([{"text": "رجوع", "callback_data": "p"}])
-    title = "البرمجة — JavaScript" if which == "js" else "البرمجة — Python"
-    head = ("%s\n%d من %d (%d%%) · صفحة %d من %d\n\nدوس على الفصل عشان تعلمه خلص"
-            % (title, donen, total, _pct(donen, total), page + 1, pages))
+
+    nxt = _first_unfinished(uid, keys)
+    if nxt is None:
+        where = "✅ خلصت كل فصول %s" % label
+    else:
+        i = keys.index(nxt)
+        where = "▶ التالي: %d. %s" % (i + 1, names[i])
+    head = ("البرمجة — %s\n%d من %d (%d%%) · صفحة %d من %d\n%s\n\nدوس على الفصل عشان تعلمه خلص أو ترجعه"
+            % (label, donen, total, _pct(donen, total), page + 1, pages, where))
     return head, {"inline_keyboard": rows}
 
 
@@ -403,103 +508,6 @@ def handle_curriculum(chat_id, uid, parts):
             _toggle(uid, "%s:%s" % (which, parts[2]))
             head, kb = chapters_screen(uid, which, int(parts[3]))
         send(chat_id, head, kb)
-
-
-def bump(uid, sub, ok):
-    with lock:
-        s = scores.setdefault(uid, {})
-        d = s.setdefault(sub, {"right": 0, "wrong": 0})
-        d["right" if ok else "wrong"] = d.get("right" if ok else "wrong", 0) + 1
-        save_scores()
-
-def handle_update(u):
-    if "callback_query" in u:
-        cb = u["callback_query"]
-        cb_id, data = cb["id"], cb.get("data", "")
-        chat_id = cb["message"]["chat"]["id"]
-        uid = str(cb["from"]["id"])
-        parts = data.split(":")
-
-        if parts[0] in ("cv", "cu", "cp", "dt"):
-            answer_cb(cb_id)
-            handle_curriculum(chat_id, uid, parts)
-            return
-
-        if data in ("q", "t", "p", "s", "m"):
-            answer_cb(cb_id)
-            if data == "s":
-                send(chat_id, "اختار المادة:", subjects_menu())
-                return
-            sub = prefs.get(uid, "prog")
-            if sub not in SUBJECTS:
-                sub = "prog"
-            if data == "q":
-                i = random.randrange(len(SUBJECTS[sub]["questions"]))
-                send(chat_id, q_text(sub, i), q_markup(sub, i))
-            elif data == "t":
-                send(chat_id, "اختار مفهوم:", topics_menu(sub))
-            elif data == "m":
-                send(chat_id, "اختار:", menu())
-            else:
-                send(chat_id, progress(uid), prog_menu())
-            return
-
-        if parts[0] == "s" and len(parts) == 2:
-            answer_cb(cb_id)
-            sub = parts[1]
-            if sub in SUBJECTS:
-                with lock:
-                    prefs[uid] = sub
-                    save_scores()
-                send(chat_id, "مادة: " + SUBJECTS[sub]["name"], menu())
-            return
-
-        if parts[0] == "t" and len(parts) == 3:
-            answer_cb(cb_id)
-            sub, k = parts[1], parts[2]
-            if sub in SUBJECTS and k in SUBJECTS[sub]["topics"]:
-                title, body = SUBJECTS[sub]["topics"][k]
-                send(chat_id, title + "\n\n" + body, menu())
-            return
-
-        if parts[0] == "a" and len(parts) == 4:
-            sub, qi, ci = parts[1], int(parts[2]), int(parts[3])
-            if sub not in SUBJECTS:
-                return
-            qs = SUBJECTS[sub]["questions"]
-            if qi >= len(qs):
-                return
-            correct = qs[qi][2]
-            ok = (ci == correct)
-            bump(uid, sub, ok)
-            answer_cb(cb_id, "صح" if ok else "غلط")
-            head = "صح ✅" if ok else "غلط ❌ — الصح: %s) %s" % ("ABCD"[correct], qs[qi][1][correct])
-            send(chat_id, head + "\n\n" + qs[qi][3], menu())
-        return
-
-    msg = u.get("message") or u.get("edited_message")
-    if not msg:
-        return
-    chat_id = msg["chat"]["id"]
-    uid = str(msg["from"]["id"])
-    text = (msg.get("text") or "").strip()
-    low = text.lower()
-
-    if low.startswith("/start"):
-        send(chat_id, "أهلاً 👋\nأنا بوت مذاكرة البكالوريا.\n\n"
-                      "• سؤال تدريب — أسألك وأشرح الإجابة\n"
-                      "• شرح مفهوم — شرح مبسط\n"
-                      "• تقدمي — نتيجتك\n\n"
-                      "نبدأ بأنهي مادة؟", subjects_menu())
-    elif text in ("سؤال", "سؤال تدريب"):
-        i = random.randrange(len(SUBJECTS["prog"]["questions"]))
-        send(chat_id, q_text("prog", i), q_markup("prog", i))
-    elif text in ("شرح", "شرح مفهوم"):
-        send(chat_id, "اختار المادة:", subjects_menu())
-    elif text in ("تقدمي", "تقدم"):
-        send(chat_id, progress(uid), prog_menu())
-    else:
-        send(chat_id, "اختار من الأزرار 👇", menu())
 
 class Health(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -536,6 +544,7 @@ def poll():
 if __name__ == "__main__":
     if not TOKEN:
         raise SystemExit("BOT_TOKEN env var is missing")
+    db_init()
     load_scores()
     threading.Thread(target=start_health, daemon=True).start()
     print("bot started", flush=True)
