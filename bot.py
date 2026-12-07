@@ -620,6 +620,18 @@ def start_health():
     port = int(os.environ.get("PORT", "8080"))
     ThreadingHTTPServer(("0.0.0.0", port), Health).serve_forever()
 
+def self_ping():
+    # Keeps the free Render instance awake so polling never stops.
+    url = os.environ.get("RENDER_EXTERNAL_URL") or "https://qureo-bot-0j3f.onrender.com"
+    while True:
+        time.sleep(600)
+        try:
+            with urllib.request.urlopen(url, timeout=30) as r:
+                r.read(100)
+            print("self-ping ok", flush=True)
+        except Exception as e:
+            print("self-ping error", e, flush=True)
+
 def poll():
     offset = None
     while True:
@@ -645,5 +657,6 @@ if __name__ == "__main__":
     db_init()
     load_scores()
     threading.Thread(target=start_health, daemon=True).start()
+    threading.Thread(target=self_ping, daemon=True).start()
     print("bot started", flush=True)
     poll()
