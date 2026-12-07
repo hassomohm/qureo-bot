@@ -607,8 +607,31 @@ def handle_update(u):
         send(chat_id, "اختار من الأزرار 👇", menu())
 
 
+def _diag():
+    import urllib.request as _u
+    res = {}
+    ua = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+          "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+    for name, url in [("sprix", "https://egy.app.spx-learning-square.com/api/v1/auth/me"),
+                      ("qureo", "https://me-tp.qureo.education/api/study/students/me")]:
+        try:
+            rq = _u.Request(url, headers={"User-Agent": ua, "Accept": "application/json"})
+            with _u.urlopen(rq, timeout=20) as r:
+                res[name] = r.status
+        except Exception as e:
+            res[name] = "err:%s:%s" % (getattr(e, "code", "?"), type(e).__name__)
+    return json.dumps(res)
+
+
 class Health(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path.startswith("/diag"):
+            body = _diag().encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+            return
         self.send_response(200)
         self.send_header("Content-Type", "text/plain; charset=utf-8")
         self.end_headers()
