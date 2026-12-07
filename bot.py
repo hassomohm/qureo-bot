@@ -509,6 +509,104 @@ def handle_curriculum(chat_id, uid, parts):
             head, kb = chapters_screen(uid, which, int(parts[3]))
         send(chat_id, head, kb)
 
+def bump(uid, sub, ok):
+    with lock:
+        s = scores.setdefault(uid, {})
+        d = s.setdefault(sub, {"right": 0, "wrong": 0})
+        d["right" if ok else "wrong"] = d.get("right" if ok else "wrong", 0) + 1
+        save_scores()
+
+
+def handle_update(u):
+    if "callback_query" in u:
+        cb = u["callback_query"]
+        cb_id, data = cb["id"], cb.get("data", "")
+        chat_id = cb["message"]["chat"]["id"]
+        uid = str(cb["from"]["id"])
+        parts = data.split(":")
+
+        if parts[0] in ("cv", "cu", "cp", "dt"):
+            answer_cb(cb_id)
+            handle_curriculum(chat_id, uid, parts)
+            return
+
+        if data in ("q", "t", "p", "s", "m"):
+            answer_cb(cb_id)
+            if data == "s":
+                send(chat_id, "اختار المادة:", subjects_menu())
+                return
+            sub = prefs.get(uid, "prog")
+            if sub not in SUBJECTS:
+                sub = "prog"
+            if data == "q":
+                i = random.randrange(len(SUBJECTS[sub]["questions"]))
+                send(chat_id, q_text(sub, i), q_markup(sub, i))
+            elif data == "t":
+                send(chat_id, "اختار مفهوم:", topics_menu(sub))
+            elif data == "m":
+                send(chat_id, "اختار:", menu())
+            else:
+                send(chat_id, progress(uid), prog_menu())
+            return
+
+        if parts[0] == "s" and len(parts) == 2:
+            answer_cb(cb_id)
+            sub = parts[1]
+            if sub in SUBJECTS:
+                with lock:
+                    prefs[uid] = sub
+                    save_scores()
+                send(chat_id, "مادة: " + SUBJECTS[sub]["name"], menu())
+            return
+
+        if parts[0] == "t" and len(parts) == 3:
+            answer_cb(cb_id)
+            sub, k = parts[1], parts[2]
+            if sub in SUBJECTS and k in SUBJECTS[sub]["topics"]:
+                title, body = SUBJECTS[sub]["topics"][k]
+                send(chat_id, title + "\n\n" + body, menu())
+            return
+
+        if parts[0] == "a" and len(parts) == 4:
+            sub, qi, ci = parts[1], int(parts[2]), int(parts[3])
+            if sub not in SUBJECTS:
+                return
+            qs = SUBJECTS[sub]["questions"]
+            if qi >= len(qs):
+                return
+            correct = qs[qi][2]
+            ok = (ci == correct)
+            bump(uid, sub, ok)
+            answer_cb(cb_id, "صح" if ok else "غلط")
+            head = "صح ✅" if ok else "غلط ❌ — الصح: %s) %s" % ("ABCD"[correct], qs[qi][1][correct])
+            send(chat_id, head + "\n\n" + qs[qi][3], menu())
+        return
+
+    msg = u.get("message") or u.get("edited_message")
+    if not msg:
+        return
+    chat_id = msg["chat"]["id"]
+    uid = str(msg["from"]["id"])
+    text = (msg.get("text") or "").strip()
+    low = text.lower()
+
+    if low.startswith("/start"):
+        send(chat_id, "أهلاً 👋\nأنا بوت مذاكرة البكالوريا.\n\n"
+                      "• سؤال تدريب — أسألك وأشرح الإجابة\n"
+                      "• شرح مفهوم — شرح مبسط\n"
+                      "• تقدمي — المنهج واللي خلصته\n\n"
+                      "نبدأ بأنهي مادة؟", subjects_menu())
+    elif text in ("سؤال", "سؤال تدريب"):
+        i = random.randrange(len(SUBJECTS["prog"]["questions"]))
+        send(chat_id, q_text("prog", i), q_markup("prog", i))
+    elif text in ("شرح", "شرح مفهوم"):
+        send(chat_id, "اختار المادة:", subjects_menu())
+    elif text in ("تقدمي", "تقدم"):
+        send(chat_id, progress(uid), prog_menu())
+    else:
+        send(chat_id, "اختار من الأزرار 👇", menu())
+
+
 class Health(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
