@@ -111,6 +111,7 @@ SUBJECTS = {
 
 scores = {}
 prefs = {}
+done = {}
 lock = threading.Lock()
 
 def load_scores():
@@ -120,13 +121,14 @@ def load_scores():
             data = json.load(f)
         scores = data.get("scores", {})
         prefs = data.get("prefs", {})
+        done = data.get("done", {})
     except Exception:
-        scores, prefs = {}, {}
+        scores, prefs, done = {}, {}, {}
 
 def save_scores():
     try:
         with open(DATA_FILE, "w", encoding="utf-8") as f:
-            json.dump({"scores": scores, "prefs": prefs}, f)
+            json.dump({"scores": scores, "prefs": prefs, "done": done}, f)
     except Exception:
         pass
 
@@ -178,13 +180,230 @@ def topics_menu(sub):
     rows.append([{"text": "رجوع", "callback_data": "s"}])
     return {"inline_keyboard": rows}
 
+# ===== المنهج الحقيقي والتقدم =====
+FIN_UNITS = [
+    ("1", "أساسيات المال والتمويل", [
+        ("u1l1", "دور المال", "كيف نشأ المال | الوظائف الثلاث للمال | أشكال المال الحديث"),
+        ("u1l2", "دور التمويل في المجتمع", "الوساطة المالية | المؤسسات المالية وأدوارها | كيف يحرّك التمويل المجتمع"),
+        ("u1l3", "البنية الأساسية للاقتصاد", "آليات السوق والأسعار | المؤشرات الاقتصادية | النظم الاقتصادية"),
+        ("u1l4", "فهم الزكاة", "ما هي الزكاة | كيف تُحسب | من يستحق"),
+    ], None),
+    ("2", "أساسيات الأعمال والاقتصاد", [
+        ("u2l1", "ما هو المشروع التجاري؟", "أنواع الملكية | الغرض من المشاريع ودورها | المسؤولية الاجتماعية CSR"),
+        ("u2l2", "عمليات الأعمال والاقتصاد", "كيف تحرّك الشركات الاقتصاد | سلاسل التوريد والقيمة | المشاريع والحكومة والمجتمع"),
+        ("u2l3", "الدخل والنفقات والسلوك الاقتصادي", "أنواع ومصادر الدخل | فهم النفقات | الأسر والاقتصاد"),
+    ], ("u2sim", "محاكاة: حياة العمل")),
+    ("3", "التمويل الشخصي والائتمان واتخاذ القرار", [
+        ("u3l1", "وضع الموازنة وتخصيص الموارد", "ما هي الميزانية | الاحتياجات مقابل الرغبات | تخصيص الموارد"),
+        ("u3l2", "الادّخار والتخطيط للمستقبل", "لماذا الادّخار | سحر الفائدة المركبة | التحضير لمخاطر المستقبل"),
+        ("u3l3", "العقود والائتمان والمسؤولية المالية", "ما هو العقد | كيف يعمل الائتمان | المسؤولية عن الديون"),
+    ], ("u3sim", "محاكاة: رحلة الحياة")),
+    ("4", "ريادة الأعمال", [
+        ("u4l1", "ما هي ريادة الأعمال؟", "العقلية الريادية | من الفكرة للمشروع | المخاطر والتأثير الاجتماعي"),
+        ("u4l2", "نماذج الأعمال وهياكل الإيرادات", "ما هو نموذج العمل | النماذج الشائعة | تصميم تدفّقات الإيراد"),
+        ("u4l3", "التكاليف والأرباح وإعادة الاستثمار", "أنواع التكاليف | هوامش الربح | إعادة استثمار الأرباح"),
+    ], ("u4sim", "محاكاة: رائد الأعمال")),
+    ("5", "أساسيات الاستثمار وإدارة الثروات", [
+        ("u5l1", "ما هو الاستثمار؟", "التعريف الأساسي | المخاطرة والعائد | فئات الأصول"),
+        ("u5l2", "ما هي الأسهم؟", "أساسيات الأسهم | لماذا تتغيّر الأسعار | كيف يعمل سوق الأسهم"),
+        ("u5l3", "التنويع وتقييم الشركات", "مبادئ التنويع | تقييم الشركات | أدوات الاستثمار"),
+    ], ("u5sim", "محاكاة: حياة المستثمر")),
+    ("6", "الذكاء الاصطناعي والتمويل ومستقبل الأعمال", [
+        ("u6l1", "شركات الذكاء الاصطناعي ونماذج الأعمال", "كيف يغيّر AI الأعمال | التكنولوجيا المالية وAI | نماذج أعمال الشركات الناشئة"),
+        ("u6l2", "تأثير الذكاء الاصطناعي والثقافة الرقمية", "كيف يغيّر AI الوظائف والمجتمع | الثقافة الرقمية | استراتيجية شخصية"),
+    ], None),
+]
+
+JS_CHAPTERS = [
+    "مقدمة", "الحسابات والنصوص", "المتغيرات", "مراجعة الفهم", "جملة if",
+    "جمل if - else", "Else if", "مراجعة", "العامل المنطقي", "العملية التكرارية",
+    "مراجعة", "الدالة (1)", "الدالة (2)", "مراجعة", "الأنواع",
+    "المصفوفة", "مراجعة", "HTML (1)", "CSS (1)", "مراجعة",
+    "الشروط (4)", "التكرار (2)", "الدوال (3)", "مراجعة", "التكرار (3)",
+    "المصفوفات (2)", "مراجعة", "for of", "الشروط (5)", "مراجعة",
+    "الدوال (4)", "المخطط الانسيابي", "مراجعة", "HTML (2)", "CSS (2)",
+    "مراجعة", "جمل switch", "المتبقي (Modulo)", "مراجعة", "const / عدم المساواة",
+    "جمل while", "مراجعة", "CSS (3)", "إنشاء موقع ويب", "مراجعة",
+    "الدوال / for of / الباقي", "جمل switch (2)", "مراجعة", "جمل while (2)", "Arrays (3)",
+    "مراجعة", "عمليات المصفوفات (1)", "عمليات المصفوفات (2)", "مراجعة",
+]
+
+PY_CHAPTERS = [
+    "مقدمة", "الحسابات والنصوص", "المتغيرات", "مراجعة", "جملة if",
+    "جمل if - else", "جمل elif", "مراجعة", "العامل المنطقي", "العملية التكرارية",
+    "مراجعة", "الدالة (1)", "الدالة (2)", "مراجعة", "المصفوفة (1)",
+    "المصفوفة (2)", "مراجعة", "bool", "الدوال (3)", "مراجعة",
+    "مراجعة", "مراجعة", "جملة for والمصفوفة", "مراجعة", "مراجعة",
+]
+
+PAGE = 9
+
+
+def _pct(a, b):
+    return 0 if not b else int(round(100.0 * a / b))
+
+
+def _items_fin():
+    out = []
+    for num, name, lessons, sim in FIN_UNITS:
+        for lid, lname, topics in lessons:
+            out.append("fin:" + lid)
+        out.append("fin:u%stest" % num)
+        if sim:
+            out.append("fin:" + sim[0])
+    return out
+
+
+def _items_js():
+    return ["js:%d" % i for i in range(len(JS_CHAPTERS))]
+
+
+def _items_py():
+    return ["py:%d" % i for i in range(len(PY_CHAPTERS))]
+
+
+def _cnt(uid, keys):
+    d = done.get(uid, {})
+    return sum(1 for k in keys if d.get(k))
+
+
+def _is_done(uid, key):
+    return bool(done.get(uid, {}).get(key))
+
+
+def _toggle(uid, key):
+    with lock:
+        d = done.setdefault(uid, {})
+        if d.get(key):
+            d.pop(key, None)
+        else:
+            d[key] = 1
+        save_scores()
+    return _is_done(uid, key)
+
+
 def progress(uid):
-    s = scores.get(uid, {})
-    lines = []
-    for k, v in SUBJECTS.items():
-        d = s.get(k, {"right": 0, "wrong": 0})
-        lines.append("%s — صح %d، غلط %d" % (v["name"], d.get("right", 0), d.get("wrong", 0)))
-    return "\n".join(lines)
+    fi, ji, pi = _items_fin(), _items_js(), _items_py()
+    a, b, c = _cnt(uid, fi), _cnt(uid, ji), _cnt(uid, pi)
+    t, tt = a + b + c, len(fi) + len(ji) + len(pi)
+    return ("تقدمك في المنهج\n\n"
+            "الثقافة المالية: %d من %d (%d%%)\n"
+            "البرمجة JavaScript: %d من %d (%d%%)\n"
+            "البرمجة Python: %d من %d (%d%%)\n\n"
+            "الإجمالي: %d من %d (%d%%)"
+            % (a, len(fi), _pct(a, len(fi)),
+               b, len(ji), _pct(b, len(ji)),
+               c, len(pi), _pct(c, len(pi)),
+               t, tt, _pct(t, tt)))
+
+
+def prog_menu():
+    return {"inline_keyboard": [
+        [{"text": "الثقافة المالية", "callback_data": "cv:fin"}],
+        [{"text": "البرمجة — JavaScript", "callback_data": "cv:js"}],
+        [{"text": "البرمجة — Python", "callback_data": "cv:py"}],
+        [{"text": "رجوع", "callback_data": "m"}],
+    ]}
+
+
+def fin_units_screen(uid):
+    fi = _items_fin()
+    rows = []
+    for num, name, lessons, sim in FIN_UNITS:
+        keys = ["fin:" + l[0] for l in lessons] + ["fin:u%stest" % num]
+        if sim:
+            keys.append("fin:" + sim[0])
+        rows.append([{"text": "الوحدة %s · %d/%d · %s" % (num, _cnt(uid, keys), len(keys), name),
+                      "callback_data": "cu:fin:%s" % num}])
+    rows.append([{"text": "رجوع", "callback_data": "p"}])
+    head = ("الثقافة المالية\n%d من %d (%d%%)\n\nاختار الوحدة:"
+            % (_cnt(uid, fi), len(fi), _pct(_cnt(uid, fi), len(fi))))
+    return head, {"inline_keyboard": rows}
+
+
+def fin_unit_screen(uid, num):
+    unit = None
+    for u in FIN_UNITS:
+        if u[0] == num:
+            unit = u
+    if not unit:
+        return progress(uid), prog_menu()
+    num, name, lessons, sim = unit
+    rows, keys, topics_lines = [], [], []
+    for lid, lname, topics in lessons:
+        key = "fin:" + lid
+        keys.append(key)
+        rows.append([{"text": ("✅ " if _is_done(uid, key) else "⬜ ") + lname,
+                      "callback_data": "dt:fin:%s:%s" % (lid, num)}])
+        topics_lines.append("• %s: %s" % (lname, topics))
+    tkey = "fin:u%stest" % num
+    keys.append(tkey)
+    rows.append([{"text": ("✅ " if _is_done(uid, tkey) else "⬜ ") + "اختبار الوحدة",
+                  "callback_data": "dt:fin:u%stest:%s" % (num, num)}])
+    if sim:
+        skey = "fin:" + sim[0]
+        keys.append(skey)
+        rows.append([{"text": ("✅ " if _is_done(uid, skey) else "⬜ ") + sim[1],
+                      "callback_data": "dt:fin:%s:%s" % (sim[0], num)}])
+    rows.append([{"text": "رجوع للوحدات", "callback_data": "cv:fin"}])
+    head = ("الوحدة %s — %s\n%d من %d (%d%%)\n\n%s\n\nدوس على أي بند عشان تعلمه خلص أو ترجعه"
+            % (num, name, _cnt(uid, keys), len(keys), _pct(_cnt(uid, keys), len(keys)),
+               "\n".join(topics_lines)))
+    return head, {"inline_keyboard": rows}
+
+
+def chapters_screen(uid, which, page):
+    names = JS_CHAPTERS if which == "js" else PY_CHAPTERS
+    keys = ["%s:%d" % (which, i) for i in range(len(names))]
+    total = len(keys)
+    donen = _cnt(uid, keys)
+    pages = max(1, (total + PAGE - 1) // PAGE)
+    page = max(0, min(page, pages - 1))
+    rows = []
+    for i in range(page * PAGE, min(total, page * PAGE + PAGE)):
+        rows.append([{"text": ("✅ " if _is_done(uid, keys[i]) else "⬜ ") + "%d. %s" % (i + 1, names[i]),
+                      "callback_data": "dt:%s:%d:%d" % (which, i, page)}])
+    nav = []
+    if page > 0:
+        nav.append({"text": "السابق", "callback_data": "cp:%s:%d" % (which, page - 1)})
+    if page < pages - 1:
+        nav.append({"text": "التالي", "callback_data": "cp:%s:%d" % (which, page + 1)})
+    if nav:
+        rows.append(nav)
+    rows.append([{"text": "رجوع", "callback_data": "p"}])
+    title = "البرمجة — JavaScript" if which == "js" else "البرمجة — Python"
+    head = ("%s\n%d من %d (%d%%) · صفحة %d من %d\n\nدوس على الفصل عشان تعلمه خلص"
+            % (title, donen, total, _pct(donen, total), page + 1, pages))
+    return head, {"inline_keyboard": rows}
+
+
+def handle_curriculum(chat_id, uid, parts):
+    act = parts[0]
+    if act == "cv":
+        which = parts[1]
+        if which == "fin":
+            head, kb = fin_units_screen(uid)
+        elif which in ("js", "py"):
+            head, kb = chapters_screen(uid, which, 0)
+        else:
+            head, kb = progress(uid), prog_menu()
+        send(chat_id, head, kb)
+    elif act == "cu":
+        head, kb = fin_unit_screen(uid, parts[2])
+        send(chat_id, head, kb)
+    elif act == "cp":
+        head, kb = chapters_screen(uid, parts[1], int(parts[2]))
+        send(chat_id, head, kb)
+    elif act == "dt":
+        which = parts[1]
+        if which == "fin":
+            _toggle(uid, "fin:" + parts[2])
+            head, kb = fin_unit_screen(uid, parts[3])
+        else:
+            _toggle(uid, "%s:%s" % (which, parts[2]))
+            head, kb = chapters_screen(uid, which, int(parts[3]))
+        send(chat_id, head, kb)
+
 
 def bump(uid, sub, ok):
     with lock:
@@ -201,7 +420,12 @@ def handle_update(u):
         uid = str(cb["from"]["id"])
         parts = data.split(":")
 
-        if data == "q" or data == "t" or data == "p" or data == "s":
+        if parts[0] in ("cv", "cu", "cp", "dt"):
+            answer_cb(cb_id)
+            handle_curriculum(chat_id, uid, parts)
+            return
+
+        if data in ("q", "t", "p", "s", "m"):
             answer_cb(cb_id)
             if data == "s":
                 send(chat_id, "اختار المادة:", subjects_menu())
@@ -214,8 +438,10 @@ def handle_update(u):
                 send(chat_id, q_text(sub, i), q_markup(sub, i))
             elif data == "t":
                 send(chat_id, "اختار مفهوم:", topics_menu(sub))
+            elif data == "m":
+                send(chat_id, "اختار:", menu())
             else:
-                send(chat_id, progress(uid), menu())
+                send(chat_id, progress(uid), prog_menu())
             return
 
         if parts[0] == "s" and len(parts) == 2:
@@ -271,7 +497,7 @@ def handle_update(u):
     elif text in ("شرح", "شرح مفهوم"):
         send(chat_id, "اختار المادة:", subjects_menu())
     elif text in ("تقدمي", "تقدم"):
-        send(chat_id, progress(uid), menu())
+        send(chat_id, progress(uid), prog_menu())
     else:
         send(chat_id, "اختار من الأزرار 👇", menu())
 
